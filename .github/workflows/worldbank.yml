@@ -1,44 +1,63 @@
 name: worldbank
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: write
 
 jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - env:
           TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           cat > agent.py << 'EOF'
-          import os, json
+          import os, json, datetime
           from urllib.request import urlopen
           from urllib.parse import urlencode
+
+          def send(text):
+              body = urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+              urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
 
           q = {"format": "json", "qterm": "Iraq", "rows": 100,
                "srt": "noticedate", "order": "desc"}
           url = "https://search.worldbank.org/api/v2/procnotices?" + urlencode(q)
-          data = json.load(urlopen(url, timeout=60))
-
-          items = data.get("procnotices", [])
+          items = json.load(urlopen(url, timeout=60)).get("procnotices", [])
           if isinstance(items, dict):
               items = list(items.values())
-          iraq = [n for n in items if n.get("project_ctry_name") == "Iraq"]
-          print("total:", len(items), "iraq:", len(iraq))
-          if items:
-              print(list(items[0].keys()))
 
-          text = "إعلانات البنك الدولي - العراق\n"
-          for n in iraq[:5]:
+          seen = set()
+          if os.path.exists("seen.txt"):
+              seen = set(open("seen.txt").read().split())
+
+          today = datetime.date.today().isoformat()
+          new = [n for n in items
+                 if n.get("project_ctry_name") == "Iraq"
+                 and n.get("notice_type") != "Contract Award"
+                 and str(n.get("submission_deadline_date") or "")[:10] >= today
+                 and str(n.get("id")) not in seen]
+
+          for n in new[:10]:
               title = n.get("bid_description") or n.get("project_name") or "-"
-              text += "\n📌 " + title[:200]
-              text += "\nالنوع: " + str(n.get("notice_type", "-"))
-              text += "\nالنشر: " + str(n.get("noticedate", "-"))
-              text += "\nالموعد: " + str(n.get("submission_deadline_date", "-"))[:10]
-              text += "\nhttps://projects.worldbank.org/en/projects-operations/procurement-detail/" + str(n.get("id")) + "\n"
-          if not iraq:
-              text += "\nلا توجد نتائج في هذه المحاولة"
+              send("📌 " + title[:300]
+                   + "\nالنوع: " + str(n.get("notice_type"))
+                   + "\nآخر موعد: " + str(n.get("submission_deadline_date"))[:10]
+                   + "\nhttps://projects.worldbank.org/en/projects-operations/procurement-detail/" + str(n.get("id")))
+              seen.add(str(n.get("id")))
 
-          body = urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
-          urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
+          if not new:
+              send("البنك الدولي: لا توجد فرص جديدة مفتوحة للعراق اليوم")
+
+          open("seen.txt", "w").write("\n".join(sorted(seen)))
           EOF
           python3 agent.py
+          git config user.name "agent"
+          git config user.email "agent@users.noreply.github.com"
+          git add seen.txt
+          git diff --cached --quiet || (git commit -m "update seen" && git push)
