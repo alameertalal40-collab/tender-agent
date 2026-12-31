@@ -1,0 +1,44 @@
+name: worldbank
+on: workflow_dispatch
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          cat > agent.py << 'EOF'
+          import os, json
+          from urllib.request import urlopen
+          from urllib.parse import urlencode
+
+          q = {"format": "json", "qterm": "Iraq", "rows": 100,
+               "srt": "noticedate", "order": "desc"}
+          url = "https://search.worldbank.org/api/v2/procnotices?" + urlencode(q)
+          data = json.load(urlopen(url, timeout=60))
+
+          items = data.get("procnotices", [])
+          if isinstance(items, dict):
+              items = list(items.values())
+          iraq = [n for n in items if n.get("project_ctry_name") == "Iraq"]
+          print("total:", len(items), "iraq:", len(iraq))
+          if items:
+              print(list(items[0].keys()))
+
+          text = "إعلانات البنك الدولي - العراق\n"
+          for n in iraq[:5]:
+              title = n.get("bid_description") or n.get("project_name") or "-"
+              text += "\n📌 " + title[:200]
+              text += "\nالنوع: " + str(n.get("notice_type", "-"))
+              text += "\nالنشر: " + str(n.get("noticedate", "-"))
+              text += "\nالموعد: " + str(n.get("submission_deadline_date", "-"))[:10]
+              text += "\nhttps://projects.worldbank.org/en/projects-operations/procurement-detail/" + str(n.get("id")) + "\n"
+          if not iraq:
+              text += "\nلا توجد نتائج في هذه المحاولة"
+
+          body = urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+          urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
+          EOF
+          python3 agent.py
