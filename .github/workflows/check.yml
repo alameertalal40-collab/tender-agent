@@ -1,0 +1,33 @@
+name: check
+on: workflow_dispatch
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          cat > check.py << 'EOF'
+          import os
+          from urllib.request import urlopen, Request
+          from urllib.parse import urlencode
+
+          out = []
+          for line in open("sources.txt"):
+              site = line.strip()
+              if not site.startswith("http"):
+                  continue
+              try:
+                  urlopen(Request(site, headers={"User-Agent": "tender-agent/1.0"}), timeout=20).close()
+              except Exception as e:
+                  out.append(site.split("//")[1] + " => " + str(e)[:70])
+
+          text = "أخطاء المواقع: " + str(len(out)) + "\n\n" + "\n".join(out)
+          for i in range(0, len(text), 3500):
+              body = urlencode({"chat_id": os.environ["CHAT"], "text": text[i:i+3500]}).encode()
+              urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
+          EOF
+          python3 check.py
