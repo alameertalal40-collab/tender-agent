@@ -1,0 +1,110 @@
+name: discover
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          cat > discover.py <<'EOF'
+          import os, re, urllib.request, urllib.parse, urllib.robotparser
+          from html.parser import HTMLParser
+          from concurrent.futures import ThreadPoolExecutor
+
+          DOMAINS = """
+          mofa.gov.iq mof.gov.iq mop.gov.iq oil.gov.iq moelc.gov.iq moch.gov.iq industry.gov.iq
+          mowr.gov.iq moh.gov.iq zeraa.gov.iq motrans.gov.iq epedu.gov.iq mohesr.gov.iq moi.gov.iq
+          mod.mil.iq moj.gov.iq molsa.gov.iq moc.gov.iq moen.gov.iq mocul.gov.iq moys.gov.iq
+          momd.gov.iq mot.gov.iq cabinet.iq investpromo.gov.iq cmc.iq nazaha.iq ihec.iq cbi.iq
+          hajj.gov.iq amanatbaghdad.gov.iq cosit.gov.iq
+          baghdad.gov.iq basra.gov.iq ninava.gov.iq anbar.gov.iq babil.gov.iq karbala.gov.iq
+          najaf.gov.iq wasit.gov.iq maysan.gov.iq thiqar.gov.iq muthanna.gov.iq diyala.gov.iq
+          kirkuk.gov.iq gov.krd
+          boc.oil.gov.iq noc.oil.gov.iq mdoc.oil.gov.iq somooil.gov.iq scop.oil.gov.iq
+          opc.oil.gov.iq mrc.oil.gov.iq src.gov.iq itpc.gov.iq scp.gov.iq iraqiairways.com.iq
+          kimadia.gov.iq isx-iq.net
+          """.split()
+          KEY = re.compile(r"مناقص|مزايد|العطاءات|tender|procurement", re.I)
+          UA = "tender-agent/1.0"
+
+          class Links(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.out, self.href, self.text = [], None, []
+              def handle_starttag(self, tag, attrs):
+                  if tag == "a":
+                      self.href, self.text = dict(attrs).get("href"), []
+              def handle_data(self, d):
+                  if self.href:
+                      self.text.append(d)
+              def handle_endtag(self, tag):
+                  if tag == "a" and self.href:
+                      self.out.append((" ".join("".join(self.text).split()), self.href))
+                      self.href = None
+
+          def get(url):
+              req = urllib.request.Request(url, headers={"User-Agent": UA})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return r.read(3000000).decode("utf-8", "ignore")
+
+          def allowed(url):
+              p = urllib.parse.urlparse(url)
+              rp = urllib.robotparser.RobotFileParser()
+              try:
+                  rp.parse(get(p.scheme + "://" + p.netloc + "/robots.txt").splitlines())
+              except Exception:
+                  return True
+              return rp.can_fetch(UA, url)
+
+          def check(domain):
+              for url in ("https://" + domain, "https://www." + domain, "http://" + domain):
+                  try:
+                      if not allowed(url):
+                          return domain, "fail", []
+                      parser = Links()
+                      parser.feed(get(url))
+                      pages = []
+                      for title, href in parser.out:
+                          link = urllib.parse.urljoin(url, href).split("#")[0]
+                          if link.startswith("http") and (KEY.search(title) or KEY.search(urllib.parse.unquote(link))):
+                              link = urllib.parse.quote(link, safe=":/?&=%,+;@")
+                              if link not in pages and allowed(link):
+                                  pages.append(link)
+                      return domain, "ok", pages[:2]
+                  except Exception:
+                      continue
+              return domain, "fail", []
+
+          def send(text):
+              data = urllib.parse.urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+              urllib.request.urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", data, timeout=30)
+
+          sources = [s.strip() for s in open("sources.txt") if s.strip()]
+          with ThreadPoolExecutor(12) as ex:
+              results = list(ex.map(check, DOMAINS))
+          added, nopage, failed = [], [], []
+          for domain, status, pages in results:
+              if status == "fail":
+                  failed.append(domain)
+              elif not pages:
+                  nopage.append(domain)
+              for link in pages:
+                  if link not in sources:
+                      sources.append(link)
+                      added.append(domain)
+          open("sources.txt", "w").write("\n".join(sources) + "\n")
+          send("الفحص انتهى\nفُحص: %d\nصفحات أضيفت: %d\nمن: %s" % (len(DOMAINS), len(added), ", ".join(sorted(set(added)))))
+          send("بلا صفحة مناقصات (%d): %s\n\nلم يفتح (%d): %s" % (len(nopage), ", ".join(nopage), len(failed), ", ".join(failed)))
+          EOF
+          python discover.py
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add sources.txt
+          git diff --cached --quiet || (git commit -m "add sources" && git pull --rebase && git push)
