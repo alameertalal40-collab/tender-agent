@@ -1,0 +1,52 @@
+name: missions
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          cat > missions.txt <<'LIST'
+          iq.usembassy.gov/contract-opportunities/
+          irak.diplo.de
+          iq.ambafrance.org
+          ambbaghdad.esteri.it
+          iq.emb-japan.go.jp
+          baghdad.emb.mfa.gov.tr
+          iq.china-embassy.gov.cn
+          eoibaghdad.gov.in
+          mzv.gov.cz/baghdad/en/
+          www.gov.pl/web/iraq
+          www.swedenabroad.se/en/embassies/iraq-baghdad/
+          www.norway.no/en/iraq/
+          irak.um.dk
+          iraq.embassy.gov.au
+          www.netherlandsworldwide.nl/countries/iraq
+          www.gov.uk/world/iraq
+          www.eda.admin.ch/baghdad
+          www.eeas.europa.eu/delegations/iraq_en
+          iip.industry.gov.iq
+          isc.gov.iq
+          LIST
+          sed -n "/cat > discover.py <<'EOF'/,/^ *EOF$/p" .github/workflows/discover.yml | sed '1d;$d' | sed 's/^          //' > d.py
+          cat > fix.py <<'PY'
+          import re
+          s = open("d.py").read()
+          s = re.sub(r'DOMAINS = """.*?"""\.split\(\)', 'DOMAINS = open("missions.txt").read().split()', s, flags=re.S)
+          s = s.replace('tender|procurement', 'tender|procurement|contract.opportunit|call.for')
+          s = s.replace("if link not in sources:", "if (link := link + '#iraq') not in sources:")
+          open("d.py", "w").write(s)
+          PY
+          python fix.py
+          python d.py
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add sources.txt
+          git diff --cached --quiet || (git commit -m "add missions" && git pull --rebase && git push)
