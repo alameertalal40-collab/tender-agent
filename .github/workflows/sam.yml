@@ -1,0 +1,73 @@
+name: sam
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "7 5 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  sam:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          KEY: ${{ secrets.SAM_API_KEY }}
+        run: |
+          cat > sam.py << 'EOF'
+          import os, json, datetime
+          from urllib.request import urlopen
+          from urllib.parse import urlencode
+
+          def send(text):
+              body = urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+              urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
+
+          today = datetime.date.today()
+          base = {"api_key": os.environ["KEY"], "limit": 1000,
+                  "postedFrom": (today - datetime.timedelta(days=90)).strftime("%m/%d/%Y"),
+                  "postedTo": today.strftime("%m/%d/%Y")}
+
+          found = {}
+          try:
+              for extra in ({"organizationName": "STATE, DEPARTMENT OF"}, {"title": "Iraq"}):
+                  url = "https://api.sam.gov/opportunities/v2/search?" + urlencode({**base, **extra})
+                  data = json.load(urlopen(url, timeout=90))
+                  for o in data.get("opportunitiesData", []):
+                      where = json.dumps([o.get("title"), o.get("placeOfPerformance"),
+                                          o.get("officeAddress"), o.get("fullParentPathName")]).upper()
+                      if any(w in where for w in ("IRAQ", "IRQ", "BAGHDAD", "ERBIL")):
+                          found[o["noticeId"]] = o
+          except Exception as e:
+              send("SAM.gov خطأ: " + str(e)[:200])
+              raise SystemExit(1)
+
+          seen = set()
+          if os.path.exists("seen3.txt"):
+              seen = set(open("seen3.txt").read().split())
+
+          new = [o for i, o in found.items()
+                 if i not in seen
+                 and o.get("type") != "Award Notice"
+                 and str(o.get("responseDeadLine") or "9999")[:10] >= today.isoformat()]
+
+          for o in new[:10]:
+              send("🇺🇸 " + str(o.get("title"))[:300]
+                   + "\nالنوع: " + str(o.get("type"))
+                   + "\nآخر موعد: " + str(o.get("responseDeadLine") or "غير مذكور")[:10]
+                   + "\n" + str(o.get("uiLink")))
+              seen.add(o["noticeId"])
+
+          if not new:
+              send("SAM.gov: لا توجد فرص جديدة مفتوحة للعراق")
+
+          open("seen3.txt", "w").write("\n".join(sorted(seen)))
+          EOF
+          python3 sam.py
+          git config user.name "agent"
+          git config user.email "agent@users.noreply.github.com"
+          git add seen3.txt
+          git diff --cached --quiet || (git commit -m "update seen3" && git pull --rebase && git push)
