@@ -72,7 +72,7 @@ jobs:
                   both = title + " " + urllib.parse.unquote(link)
                   if len(title) < 20 or not WORDS.search(title):
                       continue
-                  if NOISE.search(title) or OLD.search(link):
+                  if NOISE.search(title) or OLD.search(link) or "/category/" in link or "سعار" in title:
                       continue
                   if not local and not IRAQ.search(both):
                       continue
