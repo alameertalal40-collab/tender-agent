@@ -1,0 +1,69 @@
+name: itp
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 */3 * * *"
+permissions:
+  contents: write
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: run
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+          cat > itp.py <<'EOF'
+          import os, re, urllib.request, urllib.parse, urllib.robotparser
+          from playwright.sync_api import sync_playwright
+
+          SITE = "https://itp.iq"
+          UA = "tender-agent/1.0"
+
+          def send(text):
+              data = urllib.parse.urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+              urllib.request.urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", data, timeout=30)
+
+          seen = set(open("seen5.txt").read().split()) if os.path.exists("seen5.txt") else set()
+          rp = urllib.robotparser.RobotFileParser(SITE + "/robots.txt")
+          try:
+              rp.read()
+              ok = rp.can_fetch(UA, SITE + "/")
+          except Exception:
+              ok = True
+          if not ok:
+              send("itp.iq: الموقع يمنع القراءة الآلية")
+          else:
+              try:
+                  with sync_playwright() as p:
+                      browser = p.chromium.launch()
+                      page = browser.new_page(user_agent=UA)
+                      page.goto(SITE, timeout=90000)
+                      page.wait_for_timeout(15000)
+                      links = page.eval_on_selector_all("a[href]", "els => els.map(e => [e.innerText, e.href])")
+                      browser.close()
+                  found = {}
+                  for title, href in links:
+                      if re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-", href):
+                          found[href] = " ".join(title.split())
+                  new = [(t, h) for h, t in found.items() if h not in seen]
+                  for title, link in new[:15]:
+                      send("🏛 itp.iq\n" + title[:300] + "\n" + link)
+                      seen.add(link)
+                  if found:
+                      send("itp.iq: وُجد %d، والجديد %d" % (len(found), len(new)))
+                  else:
+                      send("itp.iq: لم أجد مناقصات. الروابط:\n" + "\n".join(sorted({h for t, h in links})[:40]))
+              except Exception as e:
+                  send("itp.iq: خطأ\n%s" % e)
+          open("seen5.txt", "w").write("\n".join(sorted(seen)))
+          EOF
+          python itp.py
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add seen5.txt
+          git diff --cached --quiet || (git commit -m "update seen5" && git pull --rebase && git push)
