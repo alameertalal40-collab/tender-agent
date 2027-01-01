@@ -3,105 +3,109 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "47 4 * * *"
-
 permissions:
   contents: write
-
 jobs:
   read:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - env:
+      - name: run
+        env:
           TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          cat > reader.py << 'EOF'
-          import os, re
-          from concurrent.futures import ThreadPoolExecutor
+          cat > reader.py <<'EOF'
+          import os, re, urllib.request, urllib.parse, urllib.robotparser
           from html.parser import HTMLParser
-          from urllib.request import urlopen, Request
-          from urllib.parse import urlencode, urljoin, urlsplit
-          from urllib.robotparser import RobotFileParser
+          from concurrent.futures import ThreadPoolExecutor
 
-          WORDS = re.compile(r"\b(tenders?|rfp|rfq|itb|eoi|bids?|procurement|solicitation|quotation|expression of interest)\b|مناقصة|مناقصات|مزايدة|دعوة عامة", re.I)
+          WORDS = re.compile(r"\b(tenders?|rfp|rfq|itb|eoi|bids?|procurement|solicitation|quotation|expression of interest|vendor|supplier)\b|مناقصة|مناقصات|مزايدة|دعوة عامة|تجهيز", re.I)
+          NOISE = re.compile(r"statistic|news|award|cancel|infographic|report|story|training|ترسية|إلغاء|الغاء|أخبار|احصائ|إحصائ", re.I)
+          IRAQ = re.compile(r"iraq|baghdad|erbil|basra|mosul|najaf|kurdistan|العراق|بغداد|اربيل|أربيل|البصرة|الموصل|النجف", re.I)
+          OLD = re.compile(r"/20(1\d|2[0-4])/")
+          LOCAL = ("ngosjobs-bids.com", "globalilaf.com", "gov.krd", "iraq-businessnews.com")
+          UA = "tender-agent/1.0"
 
           class Links(HTMLParser):
               def __init__(self):
                   super().__init__()
-                  self.links, self.href, self.text = [], None, ""
+                  self.out, self.href, self.text = [], None, []
               def handle_starttag(self, tag, attrs):
                   if tag == "a":
-                      self.href, self.text = dict(attrs).get("href"), ""
-              def handle_data(self, data):
+                      self.href, self.text = dict(attrs).get("href"), []
+              def handle_data(self, d):
                   if self.href:
-                      self.text += data
+                      self.text.append(d)
               def handle_endtag(self, tag):
                   if tag == "a" and self.href:
-                      self.links.append((" ".join(self.text.split()), self.href))
+                      self.out.append((" ".join("".join(self.text).split()), self.href))
                       self.href = None
 
           def get(url):
-              req = Request(url, headers={"User-Agent": "tender-agent/1.0"})
-              with urlopen(req, timeout=30) as r:
+              req = urllib.request.Request(url, headers={"User-Agent": UA})
+              with urllib.request.urlopen(req, timeout=30) as r:
                   return r.read(3000000).decode("utf-8", "ignore")
+
+          def allowed(url):
+              p = urllib.parse.urlparse(url)
+              rp = urllib.robotparser.RobotFileParser()
+              try:
+                  rp.parse(get(p.scheme + "://" + p.netloc + "/robots.txt").splitlines())
+              except Exception:
+                  return True
+              return rp.can_fetch(UA, url)
 
           def read(site):
               try:
-                  p = urlsplit(site)
-                  try:
-                      robots = RobotFileParser()
-                      robots.parse(get(p.scheme + "://" + p.netloc + "/robots.txt").splitlines())
-                      if not robots.can_fetch("tender-agent", site):
-                          return site, None
-                  except Exception:
-                      pass
-                  page = Links()
-                  page.feed(get(site))
-                  return site, [(t, urljoin(site, h)) for t, h in page.links
-                                if len(t) >= 20 and WORDS.search(t)]
-              except Exception as e:
-                  print(site, e)
+                  if not allowed(site):
+                      return site, None
+                  parser = Links()
+                  parser.feed(get(site))
+              except Exception:
                   return site, None
+              host = urllib.parse.urlparse(site).netloc
+              local = host.endswith(".iq") or "iraq" in site.lower() or any(h in host for h in LOCAL)
+              found = []
+              for title, href in parser.out:
+                  link = urllib.parse.urljoin(site, href)
+                  both = title + " " + urllib.parse.unquote(link)
+                  if len(title) < 20 or not WORDS.search(title):
+                      continue
+                  if NOISE.search(title) or OLD.search(link):
+                      continue
+                  if not local and not IRAQ.search(both):
+                      continue
+                  found.append((title, link))
+              return site, found
 
           def send(text):
-              body = urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
-              urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", body, timeout=60)
+              data = urllib.parse.urlencode({"chat_id": os.environ["CHAT"], "text": text[:4000]}).encode()
+              urllib.request.urlopen("https://api.telegram.org/bot" + os.environ["TOKEN"] + "/sendMessage", data, timeout=30)
 
-          sites = [s.strip() for s in open("sources.txt") if s.startswith("http")]
-          seen = set()
-          if os.path.exists("seen2.txt"):
-              seen = set(open("seen2.txt").read().split())
-
-          with ThreadPoolExecutor(8) as pool:
-              results = list(pool.map(read, sites))
-
-          new, failed, empty = {}, [], []
-          for site, links in results:
-              host = urlsplit(site).netloc
-              if links is None:
+          sites = [s.strip() for s in open("sources.txt") if s.strip()]
+          seen = set(open("seen2.txt").read().split()) if os.path.exists("seen2.txt") else set()
+          with ThreadPoolExecutor(8) as ex:
+              results = list(ex.map(read, sites))
+          new, failed, empty = [], [], []
+          for site, found in results:
+              host = urllib.parse.urlparse(site).netloc
+              if found is None:
                   failed.append(host)
-              elif not links:
+              elif not found:
                   empty.append(host)
               else:
-                  for title, link in links:
-                      link = link.replace(" ", "%20")
-                      if link not in seen:
-                          new[link] = title
-
-          for link, title in list(new.items())[:15]:
+                  for title, link in found:
+                      if link not in seen and link not in [l for _, l in new]:
+                          new.append((title, link))
+          for title, link in new[:15]:
               send("📌 " + title[:300] + "\n" + link)
               seen.add(link)
-
-          send("تقرير القارئ\nالمواقع: " + str(len(sites))
-               + "\nروابط جديدة: " + str(len(new))
-               + "\n\nفشلت (" + str(len(failed)) + "): " + ", ".join(failed)
-               + "\n\nبلا نتائج (" + str(len(empty)) + "): " + ", ".join(empty))
-
+          send("تقرير القارئ\nالمواقع: %d\nروابط جديدة: %d\nفشلت (%d): %s\nبلا نتائج (%d): %s" % (len(sites), len(new), len(failed), ", ".join(failed), len(empty), ", ".join(empty)))
           open("seen2.txt", "w").write("\n".join(sorted(seen)))
           EOF
-          python3 reader.py
-          git config user.name "agent"
-          git config user.email "agent@users.noreply.github.com"
+          python reader.py
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
           git add seen2.txt
           git diff --cached --quiet || (git commit -m "update seen2" && git pull --rebase && git push)
